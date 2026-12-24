@@ -10,13 +10,15 @@ Features:
   - Every session is saved to history.json (and can be exported to history.csv)
 
 Model:
-  models/waste_classification_yolo11n.pt  (Ultralytics YOLO11n fine-tuned on 42 waste classes)
-  Detects specific garbage items (Plastic bottle, Glass bottle, Aluminum can, Cardboard, ...)
-  and groups them into 6 material categories: Plastic, Glass, Metal, Paper & Cardboard, Organic, Other
+  models/waste_classification_yolo26n.pt  (preferred: Ultralytics YOLO26n fine-tuned for waste)
+  models/waste_classification_yolo11n.pt  (fallback: bundled YOLO11n fine-tuned on 42 waste classes)
+  Detects garbage items / materials and groups them into 6 material categories:
+  Plastic, Glass, Metal, Paper & Cardboard, Organic, Other
 """
 
 import csv
 import json
+import os
 import queue
 import sys
 import threading
@@ -31,9 +33,10 @@ import numpy as np
 from PIL import Image, ImageTk
 
 try:
+    import torch
     from ultralytics import YOLO
 except Exception as exc:  # pragma: no cover
-    raise SystemExit("Please install ultralytics first:  pip install ultralytics opencv-python pillow\n"
+    raise SystemExit("Please install the requirements first:  pip install -r requirements.txt\n"
                      f"Error: {exc}")
 
 # ----------------------------------------------------------------------------
@@ -41,21 +44,66 @@ except Exception as exc:  # pragma: no cover
 # ----------------------------------------------------------------------------
 BASE = Path(__file__).resolve().parent
 MODELS = BASE / "models"
-MODEL_PATH = MODELS / "waste_classification_yolo11n.pt"
 SAMPLES = BASE / "samples"
 OUTPUTS = BASE / "outputs"
 HISTORY_FILE = BASE / "history.json"
 HISTORY_CSV = BASE / "history.csv"
 
-CONF_THRESHOLD = 0.25
-IMGSZ_IMAGE = 640
-IMGSZ_STREAM = 480
-CAMERA = 0
+
+def resolve_model_path() -> Path:
+    """Pick model weights: YOLO_MODEL env var > YOLO26n weights > bundled YOLO11n."""
+    env_model = os.environ.get("YOLO_MODEL", "").strip()
+    if env_model:
+        p = Path(env_model)
+        return p if p.is_absolute() else (BASE / p).resolve()
+    candidates = [
+        MODELS / "waste_classification_yolo26n.pt",
+        MODELS / "waste_classification_yolo11n.pt",
+    ]
+    for p in candidates:
+        if p.exists():
+            return p
+    return candidates[0]
+
+
+def resolve_device() -> str:
+    """Allow YOLO_DEVICE override; otherwise use CUDA when available, else CPU."""
+    env_device = os.environ.get("YOLO_DEVICE", "").strip()
+    if env_device:
+        return env_device
+    try:
+        if torch.cuda.is_available():
+            return "cuda:0"
+    except Exception:
+        pass
+    return "cpu"
+
+
+def model_label_from_path(path) -> str:
+    stem = Path(path).stem.lower()
+    if "yolo26" in stem:
+        return "YOLO26n"
+    if "yolo11" in stem:
+        return "YOLO11n"
+    return Path(path).stem
+
+
+MODEL_PATH = resolve_model_path()
+DEVICE = resolve_device()
+CAMERA = int(os.environ.get("CAMERA_INDEX", "0"))
+CONF_THRESHOLD = float(os.environ.get("YOLO_CONF", "0.25"))
+IMGSZ_IMAGE = int(os.environ.get("YOLO_IMGSZ_IMAGE", "640"))
+IMGSZ_STREAM = int(os.environ.get("YOLO_IMGSZ_STREAM", "480"))
 
 # ----------------------------------------------------------------------------
 # Light, clean UI theme (inspired by ReSort AI Figma design)
 # ----------------------------------------------------------------------------
-FONT = "Segoe UI"
+if sys.platform.startswith("win"):
+    FONT = "Segoe UI"
+elif sys.platform == "darwin":
+    FONT = "Helvetica Neue"
+else:
+    FONT = "DejaVu Sans"
 C_BG = "#f4f6f3"
 C_PANEL = "#ffffff"
 C_BORDER = "#e1e9e2"
@@ -133,6 +181,10 @@ CLASS_TO_MATERIAL = {
     "stretch film": "plastic", "tetra pack": "paper", "textile": "other",
     "tin": "metal", "unknown plastic": "plastic", "wood": "other",
     "zip plastic bag": "plastic",
+    # 6-class public garbage dataset + generic material names
+    "biodegradable": "organic", "plastic": "plastic", "glass": "glass",
+    "metal": "metal", "trash": "other", "residual": "other",
+    "recyclable": "other", "other": "other",
 }
 
 
@@ -213,7 +265,7 @@ def add_history_entry(source, filename, categories, total_objects, avg_conf, ext
 
 def export_history_csv():
     entries = load_history()
-    fields = ["ID", "Source", "File", "Material Summary", "Detected Items", "Total Objects",
+    fields = ["ID", "Source", "File", "Model", "Material Summary", "Detected Items", "Total Objects",
               "Avg Confidence", "Date", "Time", "Status"]
     with open(HISTORY_CSV, "w", newline="", encoding="utf-8-sig") as f:
         writer = csv.writer(f)
@@ -222,8 +274,9 @@ def export_history_csv():
             cats = ", ".join(f"{cls_display(k)} x{v}" for k, v in e.get("categories", {}).items())
             items = ", ".join(f"{item_display(k)} x{v}" for k, v in e.get("items", {}).items())
             writer.writerow([
-                e.get("id", ""), e.get("source", ""), e.get("file", ""), cats, items,
-                e.get("total_objects", 0), f"{e.get('avg_confidence', 0) * 100:.1f}%",
+                e.get("id", ""), e.get("source", ""), e.get("file", ""), e.get("model", ""),
+                cats, items, e.get("total_objects", 0),
+                f"{e.get('avg_confidence', 0) * 100:.1f}%",
                 e.get("date", ""), e.get("time", ""), e.get("status", "Complete"),
             ])
     return HISTORY_CSV
@@ -232,10 +285,11 @@ def export_history_csv():
 # ----------------------------------------------------------------------------
 # Detection + drawing helpers
 # ----------------------------------------------------------------------------
-def detect_objects(model, frame, imgsz, conf=CONF_THRESHOLD):
+def detect_objects(model, frame, imgsz, conf=CONF_THRESHOLD, device=None):
     """Run YOLO detection and return (list of detections, total_ms)."""
     t0 = time.perf_counter()
-    res = model.predict(frame, conf=conf, imgsz=imgsz, verbose=False, device="cpu")[0]
+    res = model.predict(frame, conf=conf, imgsz=imgsz, verbose=False,
+                        device=device or DEVICE)[0]
     total_ms = (time.perf_counter() - t0) * 1000.0
     names = res.names
     dets = []
@@ -354,7 +408,14 @@ def load_model():
 # Worker threads (Video & Webcam)
 # ----------------------------------------------------------------------------
 def open_camera():
-    for backend in (cv2.CAP_DSHOW, cv2.CAP_ANY):
+    """Open the webcam with a platform-appropriate backend."""
+    if sys.platform.startswith("win"):
+        backends = [cv2.CAP_DSHOW, cv2.CAP_MSMF, cv2.CAP_ANY]
+    elif sys.platform == "darwin":
+        backends = [cv2.CAP_AVFOUNDATION, cv2.CAP_ANY]
+    else:
+        backends = [cv2.CAP_V4L2, cv2.CAP_ANY]
+    for backend in backends:
         cap = cv2.VideoCapture(CAMERA, backend)
         if cap.isOpened():
             cap.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
@@ -388,6 +449,8 @@ class VideoWorker(threading.Thread):
             duration = total_frames / fps if fps else 0.0
             stride = max(1, int(round(fps / 6.0)))  # analyse ~6 frames per second
 
+            # Session summary = snapshot of the frame with the most objects, so
+            # total_objects == sum(categories) == sum(items) and history stays consistent.
             peak_total = 0
             peak_by_class = {}
             peak_items = {}
@@ -404,12 +467,12 @@ class VideoWorker(threading.Thread):
                 if frame_idx % stride == 0:
                     dets, _ = detect_objects(self.model, frame, IMGSZ_STREAM)
                     counts, _ = summarize(dets)
+                    items = item_counts(dets)
                     total = len(dets)
-                    peak_total = max(peak_total, total)
-                    for k, v in counts.items():
-                        peak_by_class[k] = max(peak_by_class.get(k, 0), v)
-                    for k, v in item_counts(dets).items():
-                        peak_items[k] = max(peak_items.get(k, 0), v)
+                    if total > peak_total:
+                        peak_total = total
+                        peak_by_class = dict(counts)
+                        peak_items = dict(items)
                     for d in dets:
                         conf_sum += d["conf"]
                         conf_n += 1
@@ -488,6 +551,7 @@ class WebcamWorker(threading.Thread):
             peak_items = {}
             conf_sum, conf_n = 0.0, 0
             frames_sent = 0
+            rel_out = out_path.relative_to(BASE).as_posix() if out_path else ""
 
             while not self.stop_event.is_set():
                 ok, frame = cap.read()
@@ -496,12 +560,12 @@ class WebcamWorker(threading.Thread):
                 frame = cv2.flip(frame, 1)
                 dets, _ = detect_objects(self.model, frame, IMGSZ_STREAM)
                 counts, _ = summarize(dets)
+                items = item_counts(dets)
                 total = len(dets)
-                peak_total = max(peak_total, total)
-                for k, v in counts.items():
-                    peak_by_class[k] = max(peak_by_class.get(k, 0), v)
-                for k, v in item_counts(dets).items():
-                    peak_items[k] = max(peak_items.get(k, 0), v)
+                if total > peak_total:
+                    peak_total = total
+                    peak_by_class = dict(counts)
+                    peak_items = dict(items)
                 for d in dets:
                     conf_sum += d["conf"]
                     conf_n += 1
@@ -525,7 +589,7 @@ class WebcamWorker(threading.Thread):
                     "peak_classes": dict(peak_by_class),
                     "fps": fps_live,
                     "elapsed": now - start,
-                    "output": str(out_path) if out_path else "",
+                    "output": rel_out,
                 })
                 time.sleep(0.01)
 
@@ -536,7 +600,7 @@ class WebcamWorker(threading.Thread):
                 "items": dict(peak_items),
                 "avg_conf": avg_conf,
                 "duration": time.time() - start,
-                "output": str(out_path) if out_path else "",
+                "output": rel_out,
                 "frames": frames_sent,
             })
         except Exception as exc:
@@ -563,6 +627,8 @@ class GarbageApp:
         self.model = None
         self.model_ready = False
         self.model_error = None
+        self.model_name = model_label_from_path(MODEL_PATH)
+        self.model_classes = 0
         self.model_result = queue.Queue()
 
         self.worker = None
@@ -681,8 +747,9 @@ class GarbageApp:
         self.status_text = tk.Label(row, text="Loading model...", bg="#1a493b", fg="#ffffff",
                                     font=(FONT, 9, "bold"))
         self.status_text.pack(side="left", padx=(5, 0))
-        tk.Label(status, text="YOLO11n  •  42 classes", bg="#1a493b", fg=C_SIDEBAR_MUTED,
-                 font=(FONT, 8)).pack(anchor="w", pady=(2, 0))
+        self.model_info_label = tk.Label(status, text=f"{self.model_name}  •  loading...",
+                                         bg="#1a493b", fg=C_SIDEBAR_MUTED, font=(FONT, 8))
+        self.model_info_label.pack(anchor="w", pady=(2, 0))
 
         # Main area
         main = tk.Frame(self.root, bg=C_BG)
@@ -738,7 +805,7 @@ class GarbageApp:
                 model = load_model()
                 # warm-up inference so the first detection does not include startup time
                 model.predict(np.zeros((480, 640, 3), dtype=np.uint8),
-                              imgsz=IMGSZ_STREAM, verbose=False, device="cpu")
+                              imgsz=IMGSZ_STREAM, verbose=False, device=DEVICE)
                 self.model_result.put((model, None))
             except Exception as exc:
                 self.model_result.put((None, str(exc)))
@@ -756,10 +823,17 @@ class GarbageApp:
             return
         self.model = model
         self.model_ready = True
+        names = getattr(model, "names", {}) or {}
+        self.model_classes = len(names)
+        self.model_name = model_label_from_path(MODEL_PATH)
         self.status_dot.itemconfig(self.status_dot_id, fill="#34d399")
-        self.status_text.config(text="YOLO Model Ready")
+        self.status_text.config(text=f"{self.model_name} Ready")
+        self.model_info_label.config(
+            text=f"{self.model_name}  •  {self.model_classes} classes  •  {str(DEVICE).upper()}")
         self.badge_dot.config(fg=C_GREEN_BRIGHT)
-        self.badge_label.config(text=" Model Online", fg=C_GREEN)
+        self.badge_label.config(text=f" {self.model_name} Online", fg=C_GREEN)
+        if self.current_mode is None and self.active_nav == "dashboard":
+            self.show_dashboard()
 
     # ---------------- header / nav helpers ----------------
     def _set_header(self, eyebrow, title, subtitle, breadcrumb):
@@ -893,7 +967,7 @@ class GarbageApp:
         self._clear_view()
         self._set_active("dashboard")
         self._set_header("OVERVIEW", "Welcome to ReSort AI",
-                         "Smart garbage classification with YOLO object detection.",
+                         f"Smart garbage classification with {self.model_name} object detection.",
                          "Dashboard")
         self.current_mode = None
 
@@ -950,7 +1024,10 @@ class GarbageApp:
         stat_card(1, "Objects Detected", str(total_objects), "Across all sessions", C_BLUE)
         stat_card(2, "Most Detected", cls_display(most_common) if most_common != "—" else "—",
                   "Most frequent material", C_AMBER)
-        stat_card(3, "Model / Classes", "42 classes", "Grouped into 6 materials", C_GREEN)
+        classes_note = f"{self.model_name} • {len(MATERIALS)} materials"
+        stat_card(3, "Model / Classes",
+                  f"{self.model_classes} classes" if self.model_classes else self.model_name,
+                  classes_note, C_GREEN)
 
         # Bottom: classes + recent activity
         bottom = tk.Frame(self.view, bg=C_BG)
@@ -965,7 +1042,9 @@ class GarbageApp:
         classes_card.grid(row=0, column=0, sticky="nsew", padx=(0, 6))
         tk.Label(classes_card, text="Garbage Categories", bg=C_PANEL, fg=C_TEXT,
                  font=(FONT, 12, "bold")).pack(anchor="w")
-        tk.Label(classes_card, text="42 item classes grouped into 6 materials", bg=C_PANEL,
+        classes_label = (f"{self.model_classes} model classes grouped into {len(MATERIALS)} materials"
+                         if self.model_classes else f"Grouped into {len(MATERIALS)} materials")
+        tk.Label(classes_card, text=classes_label, bg=C_PANEL,
                  fg=C_MUTED, font=(FONT, 8)).pack(anchor="w", pady=(0, 6))
         for cls in MATERIAL_ORDER:
             row = tk.Frame(classes_card, bg="#f8faf8", padx=8, pady=4)
@@ -1062,7 +1141,7 @@ class GarbageApp:
         self.img_status = tk.Label(info, text="Choose an image to run detection.",
                                    bg="#f8faf8", fg=C_MUTED, font=(FONT, 9))
         self.img_status.pack(side="left")
-        tk.Label(info, text="YOLO waste model  •  Confidence ≥ 0.25", bg="#f8faf8",
+        tk.Label(info, text=f"{self.model_name}  •  Confidence ≥ {CONF_THRESHOLD:.2f}", bg="#f8faf8",
                  fg=C_MUTED, font=(FONT, 8)).pack(side="right")
 
         # Right results card
@@ -1206,7 +1285,8 @@ class GarbageApp:
                                       bg=C_AMBER_SOFT, fg="#a85c05")
 
         entry = add_history_entry("Image", self.img_name, counts, len(dets), avg_conf,
-                                  {"inference_ms": round(ms), "items": item_counts(dets)})
+                                  {"inference_ms": round(ms), "items": item_counts(dets),
+                                   "model": self.model_name})
         self.img_status.config(
             text=f"Detection complete  •  {entry['id']} saved to Detection History",
             fg=C_GREEN)
@@ -1271,7 +1351,8 @@ class GarbageApp:
         row.grid(row=1, column=0, sticky="ew", pady=(6, 0))
         self.time_label = tk.Label(row, text="Ready", bg=C_PANEL, fg=C_MUTED, font=(FONT, 8))
         self.time_label.pack(side="left")
-        self.live_status = tk.Label(row, text="YOLO waste model  •  Confidence ≥ 0.25",
+        self.live_status = tk.Label(row,
+                                    text=f"{self.model_name}  •  Confidence ≥ {CONF_THRESHOLD:.2f}",
                                     bg=C_PANEL, fg=C_MUTED, font=(FONT, 8))
         self.live_status.pack(side="right")
 
@@ -1522,6 +1603,7 @@ class GarbageApp:
         msg = (f"Detection ID: {entry.get('id')}\n"
                f"Source: {entry.get('source')}\n"
                f"File: {entry.get('file')}\n"
+               f"Model: {entry.get('model', '—')}\n"
                f"Date: {entry.get('date')} {entry.get('time')}\n"
                f"Total objects: {entry.get('total_objects')}\n"
                f"Average confidence: {entry.get('avg_confidence', 0) * 100:.1f}%\n\n"
@@ -1666,7 +1748,8 @@ class GarbageApp:
                                               data.get("total_objects", 0),
                                               data.get("avg_conf", 0.0),
                                               {"duration_s": round(data.get("duration", 0.0), 1),
-                                               "items": data.get("items", {})})
+                                               "items": data.get("items", {}),
+                                               "model": self.model_name})
                     self.live_status.config(
                         text=f"Processing complete  •  {entry['id']} saved to Detection History",
                         fg=C_GREEN)
@@ -1683,7 +1766,8 @@ class GarbageApp:
                                               data.get("avg_conf", 0.0),
                                               {"duration_s": round(data.get("duration", 0.0), 1),
                                                "output": data.get("output", ""),
-                                               "items": data.get("items", {})})
+                                               "items": data.get("items", {}),
+                                               "model": self.model_name})
                     out_txt = Path(data.get("output", "")).name if data.get("output") else ""
                     self.live_status.config(
                         text=f"Session saved  •  {entry['id']}" + (f"  •  recording: {out_txt}" if out_txt else ""),

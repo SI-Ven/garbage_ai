@@ -1,9 +1,28 @@
-# Copy this file to dataset/data.yaml when you have your own labeled data.
-path: ./dataset
+# Example YOLO detection dataset config for the 6-class garbage dataset.
+# Generate the real file automatically with:
+#     python scripts/prepare_dataset.py
+#
+# The generated dataset/garbage6/data.yaml has no 'path' key: Ultralytics
+# resolves images/labels relative to the YAML file's own folder.
+#
+# Classes (0-5): biodegradable, cardboard, glass, metal, paper, plastic
+# The app maps: biodegradable -> Organic, cardboard/paper -> Paper & Cardboard,
+# glass -> Glass, metal -> Metal, plastic -> Plastic.
+#
+# Layout:
+#   dataset/garbage6/
+#     data.yaml
+#     images/train/*.jpg   images/val/*.jpg   images/test/*.jpg
+#     labels/train/*.txt   labels/val/*.txt   labels/test/*.txt
+
 train: images/train
 val: images/val
+test: images/test
 
 names:
-  0: organic
-  1: recyclable
-  2: residual
+  0: biodegradable
+  1: cardboard
+  2: glass
+  3: metal
+  4: paper
+  5: plastic

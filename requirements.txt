@@ -1,4 +1,9 @@
-ultralytics>=8.4.0
-opencv-python>=4.8.0
-pillow>=10.0.0
-numpy>=1.24.0
+# Tested environment: Python 3.12, Ubuntu 24.04 / Windows 11
+# GPU note: install the PyTorch build matching your CUDA driver first if you
+# need GPU inference/training (see README.txt). The CPU build works everywhere.
+torch==2.16.0
+torchvision==0.29.2
+ultralytics==8.4.254
+opencv-python==5.1.0.95
+pillow==13.0.0
+numpy==2.5.5

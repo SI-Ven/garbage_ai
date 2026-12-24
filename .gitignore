@@ -1,0 +1,30 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+
+# Local datasets & training runs (large / reproducible)
+dataset/garbage6/
+dataset/garbage6_*/
+dataset/raw/
+runs/
+*.cache
+
+# Base COCO weights (auto-downloaded by Ultralytics when training)
+/yolo26n.pt
+models/yolo26n.pt
+reports/predictions/
+
+# Runtime artifacts
+outputs/
+history.csv
+~$*.pptx
+~$*.docx
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

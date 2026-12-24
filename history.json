@@ -1,25 +1,44 @@
 [
   {
+    "id": "DET-0003",
+    "source": "Image",
+    "file": "demo_03_glassx4.jpg",
+    "categories": {
+      "glass": 4
+    },
+    "total_objects": 4,
+    "avg_confidence": 0.892,
+    "date": "24 Dec 2026",
+    "time": "14:34",
+    "status": "Complete",
+    "inference_ms": 215,
+    "items": {
+      "glass": 4
+    },
+    "model": "YOLO26n"
+  },
+  {
     "id": "DET-0002",
     "source": "Webcam",
     "file": "Live Webcam",
     "categories": {
-      "plastic": 4,
+      "plastic": 6,
       "glass": 1
     },
-    "total_objects": 4,
+    "total_objects": 7,
     "avg_confidence": 0.554,
     "date": "24 Dec 2026",
     "time": "07:18",
     "status": "Complete",
     "duration_s": 22.3,
-    "output": "C:\\Users\\USER\\Desktop\\Education\\IT-Y1-Y4\\Y4-S1\\AI\\vs_code\\yolo\\garbage_ai\\outputs\\webcam_20261224_071814.mp4",
+    "output": "outputs/webcam_20261224_071814.mp4",
     "items": {
       "Plastic bottle": 4,
       "Plastic bag": 1,
       "Container for household chemicals": 1,
       "Glass bottle": 1
-    }
+    },
+    "model": "YOLO11n"
   },
   {
     "id": "DET-0001",
@@ -36,6 +55,7 @@
     "inference_ms": 76,
     "items": {
       "Plastic bottle": 2
-    }
+    },
+    "model": "YOLO11n"
   }
 ]
