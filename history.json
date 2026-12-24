@@ -1,0 +1,41 @@
+[
+  {
+    "id": "DET-0002",
+    "source": "Webcam",
+    "file": "Live Webcam",
+    "categories": {
+      "plastic": 4,
+      "glass": 1
+    },
+    "total_objects": 4,
+    "avg_confidence": 0.554,
+    "date": "24 Dec 2026",
+    "time": "07:18",
+    "status": "Complete",
+    "duration_s": 22.3,
+    "output": "C:\\Users\\USER\\Desktop\\Education\\IT-Y1-Y4\\Y4-S1\\AI\\vs_code\\yolo\\garbage_ai\\outputs\\webcam_20261224_071814.mp4",
+    "items": {
+      "Plastic bottle": 4,
+      "Plastic bag": 1,
+      "Container for household chemicals": 1,
+      "Glass bottle": 1
+    }
+  },
+  {
+    "id": "DET-0001",
+    "source": "Image",
+    "file": "Screenshot 2026-12-24 030810.png",
+    "categories": {
+      "plastic": 2
+    },
+    "total_objects": 2,
+    "avg_confidence": 0.285,
+    "date": "24 Dec 2026",
+    "time": "07:17",
+    "status": "Complete",
+    "inference_ms": 76,
+    "items": {
+      "Plastic bottle": 2
+    }
+  }
+]
